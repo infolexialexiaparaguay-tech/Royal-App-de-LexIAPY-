@@ -1,0 +1,6 @@
+{
+  "name": "Royal Purple Tech",
+  "description": "Plataforma de IA Generativa Jurídica para Paraguay — Future of Legal Intelligence",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
