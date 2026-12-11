@@ -376,6 +376,48 @@ object ParaguayDeadlineCalculator {
         )
     }
 
+    /**
+     * Calcula en tiempo real los días hábiles judiciales restantes en zona America/Asuncion
+     * desde [nowEpochMs] hasta [dueDateMillis] excluyendo fines de semana y feriados nacionales PY.
+     * Retorna 0 si vence hoy o valor negativo si ya venció.
+     */
+    fun remainingBusinessDays(
+        dueDateMillis: Long,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): Int {
+        val nowNoon = normalizeToNoon(nowEpochMs)
+        val dueNoon = normalizeToNoon(dueDateMillis)
+        if (nowNoon == dueNoon) return 0
+
+        val cursor = Calendar.getInstance(paraguayTz)
+        var count = 0
+        if (dueNoon > nowNoon) {
+            cursor.timeInMillis = nowNoon
+            var guard = 0
+            while (cursor.timeInMillis < dueNoon && guard < 3650) {
+                cursor.add(Calendar.DAY_OF_YEAR, 1)
+                if (isBusinessDay(cursor)) count++
+                guard++
+            }
+            return count
+        } else {
+            cursor.timeInMillis = dueNoon
+            var guard = 0
+            while (cursor.timeInMillis < nowNoon && guard < 3650) {
+                cursor.add(Calendar.DAY_OF_YEAR, 1)
+                if (isBusinessDay(cursor)) count++
+                guard++
+            }
+            return -count
+        }
+    }
+
+    fun isDeadlineUrgent(
+        dueDateMillis: Long,
+        isCompleted: Boolean,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): Boolean = !isCompleted && remainingBusinessDays(dueDateMillis, nowEpochMs) <= 3
+
     private fun normalizeToNoon(epochMs: Long): Long {
         val cal = Calendar.getInstance(paraguayTz).apply {
             timeInMillis = epochMs

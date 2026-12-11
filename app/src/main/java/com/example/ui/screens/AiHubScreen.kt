@@ -33,6 +33,7 @@ import com.example.ui.theme.LocalRoyalPurpleColors
 import com.example.ui.viewmodel.GovernanceTab
 import com.example.ui.viewmodel.KnowledgeTab
 import com.example.ui.viewmodel.LegalContextSubTab
+import java.util.Locale
 import com.example.ui.viewmodel.ScreenDestination
 import com.example.ui.viewmodel.StudioTab
 
@@ -316,7 +317,7 @@ fun AiHubScreen(
                         text = if (successfulAiCalls == 0) {
                             "0 min estimados aún · Base de cálculo: 18 min referenciales por cada consulta, resumen o borrador IA completado exitosamente."
                         } else {
-                            "~$estimatedMinutesSaved min (${String.format("%.1f", estimatedMinutesSaved / 60.0)} h) · Calculado sobre $successfulAiCalls ejecuciones IA reales x 18 min/tarea."
+                            "~$estimatedMinutesSaved min (${String.format(Locale.forLanguageTag("es-PY"), "%.1f", estimatedMinutesSaved / 60.0)} h) · Calculado sobre $successfulAiCalls ejecuciones IA reales x 18 min/tarea."
                         },
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

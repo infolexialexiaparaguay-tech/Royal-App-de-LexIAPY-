@@ -755,7 +755,12 @@ fun ChatScreen(
                                     onClick = {
                                         attachMenuExpanded = false
                                         storageDocumentPicker.launch(
-                                            arrayOf("application/pdf", "text/*", "application/json")
+                                            arrayOf(
+                                                "application/pdf",
+                                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                                "text/*",
+                                                "application/json"
+                                            )
                                         )
                                     }
                                 )

@@ -18,6 +18,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -36,6 +37,8 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
     )
 
     private val auth = Firebase.auth
+
+    fun currentUidOrNull(): String? = auth.currentUser?.uid
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid
@@ -105,6 +108,35 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    fun observeUserProfile(): Flow<UserEntity?> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid"
+        emitAll(
+            db.collection("users").document(uid)
+                .snapshots()
+                .map { doc ->
+                    if (!doc.exists()) return@map null
+                    val data = doc.getData(DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: return@map null
+                    UserEntity(
+                        id = doc.id,
+                        nombre = data["nombre"] as? String ?: "Profesional Legal",
+                        apellido = "",
+                        email = data["email"] as? String ?: "",
+                        rol = data["rol"] as? String ?: "Abogado",
+                        estado = data["estado"] as? String ?: "ACTIVO",
+                        createdAt = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time
+                            ?: System.currentTimeMillis(),
+                        updatedAt = doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time
+                            ?: System.currentTimeMillis()
+                    )
+                }
+                .catch { error ->
+                    rethrowIfCancellationAndLog(error, OperationType.GET, path, uid)
+                    throw error
+                }
+        )
+    }
+
     // --- Clients / CRM ---
     fun observeClients(): Flow<List<ClientEntity>> = flow {
         val uid = requireUserId()
@@ -148,7 +180,8 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
             val tipo = if (client.tipoCliente in setOf("PERSONA_FISICA", "PERSONA_JURIDICA")) client.tipoCliente else "PERSONA_FISICA"
             val crm = if (client.estadoCrm in setOf("PROSPECTO", "ACTIVO", "COTIZADO", "CERRADO")) client.estadoCrm else "ACTIVO"
 
-            if (!isUpdate) {
+            val shouldUpdate = isUpdate && docRef.get().await().exists()
+            if (!shouldUpdate) {
                 val payload = mapOf<String, Any?>(
                     "userId" to uid,
                     "nombre" to client.nombre.trim().ifBlank { "Sin Nombre" }.take(100),
@@ -277,6 +310,13 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
             val cid = sanitizeId(caseEntity.id)
             val docRef = db.collection("users").document(uid).collection("cases").document(cid)
             docPath = docRef.path
+            val existingSnap = docRef.get().await()
+            if (!existingSnap.exists()) {
+                return createCase(caseEntity)
+            }
+            if (existingSnap.getString("status") == "CONCLUIDO") {
+                return Result.success(Unit)
+            }
             val updates = mapOf<String, Any>(
                 "caseNumber" to caseEntity.caseNumber.trim().ifBlank { "S/N" }.take(60),
                 "title" to caseEntity.title.trim().ifBlank { "Expediente" }.take(250),
@@ -350,7 +390,8 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
                 doc.estadoRevision
             } else "BORRADOR_IA"
 
-            if (!isUpdate) {
+            val shouldUpdate = isUpdate && docRef.get().await().exists()
+            if (!shouldUpdate) {
                 val payload = mapOf<String, Any?>(
                     "userId" to uid,
                     "caseId" to sanitizeId(doc.expedienteId),
@@ -390,6 +431,64 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
     suspend fun deleteDocument(docId: String): Result<Unit> = deleteDoc("documents", sanitizeId(docId))
 
     // --- Conversations & Messages ---
+    fun observeConversations(): Flow<List<ConversationEntity>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/conversations"
+        emitAll(
+            db.collection("users").document(uid).collection("conversations")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        val data = doc.getData(DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: return@mapNotNull null
+                        ConversationEntity(
+                            id = doc.id,
+                            expedienteId = data["caseId"] as? String ?: "",
+                            usuarioId = data["userId"] as? String ?: uid,
+                            titulo = data["title"] as? String ?: "Consulta Jurídica",
+                            createdAt = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time
+                                ?: System.currentTimeMillis()
+                        )
+                    }
+                }
+                .catch { error ->
+                    rethrowIfCancellationAndLog(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeMessages(convId: String): Flow<List<MessageEntity>> = flow {
+        val uid = requireUserId()
+        val cid = sanitizeId(convId)
+        val path = "users/$uid/conversations/$cid/messages"
+        emitAll(
+            db.collection("users").document(uid).collection("conversations").document(cid)
+                .collection("messages")
+                .orderBy("createdAt", Query.Direction.ASCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        val data = doc.getData(DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: return@mapNotNull null
+                        val citations = (data["citations"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                        MessageEntity(
+                            id = doc.id,
+                            conversacionId = cid,
+                            rol = data["role"] as? String ?: "assistant",
+                            contenido = data["content"] as? String ?: "",
+                            citasJoined = citations.joinToString("|"),
+                            esBorrador = data["draft"] as? Boolean ?: false,
+                            createdAt = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time
+                                ?: System.currentTimeMillis()
+                        )
+                    }
+                }
+                .catch { error ->
+                    rethrowIfCancellationAndLog(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
     suspend fun saveConversationAndMessages(
         conversation: ConversationEntity,
         messages: List<MessageEntity>
@@ -488,7 +587,8 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
                 event.eventType
             } else "PLAZO_PROCESAL"
 
-            if (!isUpdate) {
+            val shouldUpdate = isUpdate && docRef.get().await().exists()
+            if (!shouldUpdate) {
                 val payload = mapOf<String, Any?>(
                     "userId" to uid,
                     "caseId" to sanitizeId(event.caseId.ifBlank { "general" }),
@@ -534,6 +634,63 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
     suspend fun deleteEvent(eventId: String): Result<Unit> = deleteDoc("events", sanitizeId(eventId))
 
     // --- Contract Analyses & Findings ---
+    fun observeContractAnalyses(): Flow<List<ContractAnalysisEntity>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/contract_analyses"
+        emitAll(
+            db.collection("users").document(uid).collection("contract_analyses")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        val data = doc.getData(DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: return@mapNotNull null
+                        ContractAnalysisEntity(
+                            id = doc.id,
+                            documentoId = data["documentId"] as? String ?: "",
+                            nombreDocumento = data["documentName"] as? String ?: "Contrato",
+                            riesgoGeneral = data["overallRisk"] as? String ?: "MEDIO",
+                            resumen = data["summary"] as? String ?: "",
+                            recomendaciones = data["recommendations"] as? String ?: "",
+                            revisadoPorAbogado = data["reviewedByLawyer"] as? Boolean ?: false,
+                            createdAt = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time
+                                ?: System.currentTimeMillis()
+                        )
+                    }
+                }
+                .catch { error ->
+                    rethrowIfCancellationAndLog(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeContractFindings(analysisId: String): Flow<List<ContractFindingEntity>> = flow {
+        val uid = requireUserId()
+        val aid = sanitizeId(analysisId)
+        val path = "users/$uid/contract_analyses/$aid/findings"
+        emitAll(
+            db.collection("users").document(uid).collection("contract_analyses").document(aid)
+                .collection("findings")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        val data = doc.getData(DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: return@mapNotNull null
+                        ContractFindingEntity(
+                            id = doc.id,
+                            analisisId = aid,
+                            tipo = data["findingType"] as? String ?: "Hallazgo",
+                            nivelRiesgo = data["riskLevel"] as? String ?: "MEDIO",
+                            clausulaFragmento = data["clauseExcerpt"] as? String ?: "",
+                            descripcion = data["description"] as? String ?: ""
+                        )
+                    }
+                }
+                .catch { error ->
+                    rethrowIfCancellationAndLog(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
     suspend fun saveContractAnalysis(
         analysis: ContractAnalysisEntity,
         findings: List<ContractFindingEntity>
@@ -588,13 +745,15 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
             val aid = sanitizeId(analysisId)
             val docRef = db.collection("users").document(uid).collection("contract_analyses").document(aid)
             docPath = docRef.path
-            docRef.update(
-                mapOf(
-                    "reviewedByLawyer" to reviewed,
-                    "recommendations" to recommendations.trim().ifBlank { "Revisado" }.take(10000),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            if (docRef.get().await().exists()) {
+                docRef.update(
+                    mapOf(
+                        "reviewedByLawyer" to reviewed,
+                        "recommendations" to recommendations.trim().ifBlank { "Revisado" }.take(10000),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -605,6 +764,35 @@ class FirestoreRepository(private val db: FirebaseFirestore) {
     }
 
     // --- Audit Logs ---
+    fun observeAuditLogs(): Flow<List<AuditLogEntity>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/audit_logs"
+        emitAll(
+            db.collection("users").document(uid).collection("audit_logs")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(150)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        val data = doc.getData(DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) ?: return@mapNotNull null
+                        AuditLogEntity(
+                            id = doc.id,
+                            usuarioId = data["userId"] as? String ?: uid,
+                            accion = data["action"] as? String ?: "ACCION",
+                            modulo = data["module"] as? String ?: "SISTEMA",
+                            detalle = data["detail"] as? String ?: "",
+                            createdAt = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time
+                                ?: System.currentTimeMillis()
+                        )
+                    }
+                }
+                .catch { error ->
+                    rethrowIfCancellationAndLog(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
     suspend fun logAudit(log: AuditLogEntity): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/audit_logs"
         return try {

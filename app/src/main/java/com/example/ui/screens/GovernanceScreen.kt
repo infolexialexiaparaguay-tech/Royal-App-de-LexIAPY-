@@ -84,7 +84,8 @@ fun GovernanceScreen(
     onDispatchPendingAlerts: () -> Unit,
     onToggleDeadline: (DeadlineEntity) -> Unit,
     onDeleteDeadline: (DeadlineEntity) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cloudSyncStatus: CloudSyncStatus = CloudSyncStatus.LOCAL
 ) {
     val royalColors = LocalRoyalPurpleColors.current
 
@@ -136,7 +137,8 @@ fun GovernanceScreen(
                         auditLogs = auditLogStrings,
                         onExportExcel = onExportExcel,
                         onExportPdf = onExportPdf,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        cloudSyncStatus = cloudSyncStatus
                     )
                 }
             }

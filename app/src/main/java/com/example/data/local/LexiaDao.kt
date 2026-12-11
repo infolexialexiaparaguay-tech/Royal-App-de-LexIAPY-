@@ -5,6 +5,7 @@ import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -24,6 +25,27 @@ interface LexiaDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertClient(client: ClientEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertClients(clients: List<ClientEntity>)
+
+    @Query("DELETE FROM clientes WHERE id NOT IN (:ids)")
+    suspend fun deleteClientsNotIn(ids: List<String>)
+
+    @Query("DELETE FROM clientes")
+    suspend fun clearAllClients()
+
+    @Transaction
+    suspend fun reconcileClients(items: List<ClientEntity>) {
+        if (items.isEmpty()) {
+            clearAllClients()
+        } else {
+            insertClients(items)
+            if (items.size <= 500) {
+                deleteClientsNotIn(items.map { it.id })
+            }
+        }
+    }
+
     @Delete
     suspend fun deleteClient(client: ClientEntity)
 
@@ -39,6 +61,24 @@ interface LexiaDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCases(cases: List<CaseEntity>)
+
+    @Query("DELETE FROM cases WHERE id NOT IN (:ids)")
+    suspend fun deleteCasesNotIn(ids: List<String>)
+
+    @Query("DELETE FROM cases")
+    suspend fun clearAllCases()
+
+    @Transaction
+    suspend fun reconcileCases(items: List<CaseEntity>) {
+        if (items.isEmpty()) {
+            clearAllCases()
+        } else {
+            insertCases(items)
+            if (items.size <= 500) {
+                deleteCasesNotIn(items.map { it.id })
+            }
+        }
+    }
 
     @Update
     suspend fun updateCase(caseEntity: CaseEntity)
@@ -62,6 +102,27 @@ interface LexiaDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertDocument(doc: DocumentEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDocuments(docs: List<DocumentEntity>)
+
+    @Query("DELETE FROM documentos WHERE id NOT IN (:ids)")
+    suspend fun deleteDocumentsNotIn(ids: List<String>)
+
+    @Query("DELETE FROM documentos")
+    suspend fun clearAllDocuments()
+
+    @Transaction
+    suspend fun reconcileDocuments(items: List<DocumentEntity>) {
+        if (items.isEmpty()) {
+            clearAllDocuments()
+        } else {
+            insertDocuments(items)
+            if (items.size <= 500) {
+                deleteDocumentsNotIn(items.map { it.id })
+            }
+        }
+    }
+
     @Delete
     suspend fun deleteDocument(doc: DocumentEntity)
 
@@ -82,11 +143,35 @@ interface LexiaDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertConversation(conv: ConversationEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertConversations(conversations: List<ConversationEntity>)
+
+    @Query("DELETE FROM conversaciones WHERE id NOT IN (:ids)")
+    suspend fun deleteConversationsNotIn(ids: List<String>)
+
+    @Query("DELETE FROM conversaciones")
+    suspend fun clearAllConversations()
+
+    @Transaction
+    suspend fun reconcileConversations(items: List<ConversationEntity>) {
+        if (items.isEmpty()) {
+            clearAllConversations()
+        } else {
+            insertConversations(items)
+            if (items.size <= 500) {
+                deleteConversationsNotIn(items.map { it.id })
+            }
+        }
+    }
+
     @Query("SELECT * FROM mensajes WHERE conversacionId = :convId ORDER BY createdAt ASC")
     fun getMessagesByConversation(convId: String): Flow<List<MessageEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(msg: MessageEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMessages(messages: List<MessageEntity>)
 
     // --- Normativas y Jurisprudencias ---
     @Query("SELECT * FROM normativas ORDER BY titulo ASC")
@@ -110,6 +195,24 @@ interface LexiaDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertDeadlines(deadlines: List<DeadlineEntity>)
+
+    @Query("DELETE FROM deadlines WHERE id NOT IN (:ids)")
+    suspend fun deleteDeadlinesNotIn(ids: List<String>)
+
+    @Query("DELETE FROM deadlines")
+    suspend fun clearAllDeadlines()
+
+    @Transaction
+    suspend fun reconcileDeadlines(items: List<DeadlineEntity>) {
+        if (items.isEmpty()) {
+            clearAllDeadlines()
+        } else {
+            insertDeadlines(items)
+            if (items.size <= 500) {
+                deleteDeadlinesNotIn(items.map { it.id })
+            }
+        }
+    }
 
     @Update
     suspend fun updateDeadline(deadline: DeadlineEntity)
@@ -137,6 +240,27 @@ interface LexiaDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertContractAnalysis(analysis: ContractAnalysisEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertContractAnalyses(analyses: List<ContractAnalysisEntity>)
+
+    @Query("DELETE FROM analisis_contratos WHERE id NOT IN (:ids)")
+    suspend fun deleteContractAnalysesNotIn(ids: List<String>)
+
+    @Query("DELETE FROM analisis_contratos")
+    suspend fun clearAllContractAnalyses()
+
+    @Transaction
+    suspend fun reconcileContractAnalyses(items: List<ContractAnalysisEntity>) {
+        if (items.isEmpty()) {
+            clearAllContractAnalyses()
+        } else {
+            insertContractAnalyses(items)
+            if (items.size <= 500) {
+                deleteContractAnalysesNotIn(items.map { it.id })
+            }
+        }
+    }
+
     @Query("UPDATE analisis_contratos SET revisadoPorAbogado = :reviewed WHERE id = :id")
     suspend fun markContractReviewed(id: String, reviewed: Boolean)
 
@@ -152,6 +276,9 @@ interface LexiaDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAuditLog(log: AuditLogEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAuditLogs(logs: List<AuditLogEntity>)
 
     // --- Espacios de Trabajo (Workspaces) ---
     @Query("SELECT * FROM workspaces ORDER BY createdAt ASC")

@@ -276,7 +276,24 @@ test("Cases, Clients, Documents, Conversations, Events, ContractAnalyses & Audit
     aliceDb.collection("users").doc(ALICE_UID).collection("audit_logs").doc("log-1").delete()
   );
 
-  // 8. List queries on user-scoped subcollections succeed for owner even when empty
+  // 8. List queries and realtime snapshot reads on all user-scoped collections succeed for owner and fail cross-user
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).get());
   await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("cases").get());
   await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("clients").get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("documents").get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("events").get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("conversations").get());
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("conversations").doc("conv-1").collection("messages").get()
+  );
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("contract_analyses").get());
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("contract_analyses").doc("an-1").collection("findings").get()
+  );
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("audit_logs").orderBy("createdAt", "desc").limit(150).get());
+
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("conversations").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("contract_analyses").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("audit_logs").get());
 });

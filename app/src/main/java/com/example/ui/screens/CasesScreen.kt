@@ -54,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -746,10 +747,16 @@ fun CaseDetailDialog(
                             Text("Abrir Analizador de Contratos IA", fontSize = 12.sp)
                         }
 
-                        if (contractAnalyses.isEmpty()) {
+                        val caseDocIds = remember(caseDocuments) { caseDocuments.map { it.id }.toSet() }
+                        val prioritizedAnalyses = remember(contractAnalyses, caseDocIds) {
+                            contractAnalyses.sortedByDescending { it.documentoId in caseDocIds }
+                        }
+
+                        if (prioritizedAnalyses.isEmpty()) {
                             Text("No hay análisis contractuales registrados todavía.", fontSize = 12.sp)
                         } else {
-                            contractAnalyses.take(5).forEach { analysis ->
+                            prioritizedAnalyses.take(5).forEach { analysis ->
+                                val isCaseDoc = analysis.documentoId in caseDocIds
                                 Card(
                                     onClick = {
                                         onSelectAnalysis(analysis.id)
@@ -759,7 +766,12 @@ fun CaseDetailDialog(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(modifier = Modifier.padding(10.dp)) {
-                                        Text("${analysis.nombreDocumento} • Riesgo ${analysis.riesgoGeneral}", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        Text(
+                                            text = "${analysis.nombreDocumento} • Riesgo ${analysis.riesgoGeneral}" +
+                                                if (isCaseDoc) " (Expediente)" else "",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp
+                                        )
                                         Text(analysis.resumen, fontSize = 11.sp, maxLines = 2)
                                     }
                                 }
@@ -830,10 +842,14 @@ fun CaseDetailDialog(
     }
 
     if (showContractDialog) {
+        val caseDocIds = remember(caseDocuments) { caseDocuments.map { it.id }.toSet() }
+        val sortedAnalyses = remember(contractAnalyses, caseDocIds) {
+            contractAnalyses.sortedByDescending { it.documentoId in caseDocIds }
+        }
         ContractAnalysisDialog(
             initialTitle = analyzingTargetDoc?.nombre ?: "Contrato - ${caseEntity.caseNumber}",
             initialText = analyzingTargetDoc?.contenido ?: "",
-            existingAnalyses = contractAnalyses,
+            existingAnalyses = sortedAnalyses,
             selectedFindings = selectedFindings,
             isAnalyzing = isAnalyzingContract,
             onSelectAnalysis = onSelectAnalysis,
@@ -841,7 +857,12 @@ fun CaseDetailDialog(
                 onAnalyzeContractText(analyzingTargetDoc?.id ?: "", docName, text)
             },
             onMarkReviewed = onMarkContractReviewed,
-            onDismiss = { showContractDialog = false }
+            onDismiss = { showContractDialog = false },
+            caseDocuments = caseDocuments,
+            initialDocId = analyzingTargetDoc?.id ?: "",
+            onRunAnalysisWithDocId = { docId, docName, text ->
+                onAnalyzeContractText(docId, docName, text)
+            }
         )
     }
 }
@@ -886,6 +907,15 @@ fun NewCaseDialog(
         mutableStateOf(
             clients.firstOrNull()?.let { "${it.nombre} ${it.apellido}".trim() } ?: ""
         )
+    }
+    LaunchedEffect(clients) {
+        if (selectedClientId.isBlank() && clients.isNotEmpty()) {
+            val first = clients.first()
+            selectedClientId = first.id
+            if (clientName.isBlank()) {
+                clientName = "${first.nombre} ${first.apellido}".trim()
+            }
+        }
     }
     var counterparty by remember { mutableStateOf("") }
     var selectedField by remember { mutableStateOf(LegalField.CIVIL_COMERCIAL) }

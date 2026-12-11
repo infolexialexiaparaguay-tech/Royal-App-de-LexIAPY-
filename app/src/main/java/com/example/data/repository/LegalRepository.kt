@@ -114,6 +114,8 @@ class LegalRepository(
         }
     }
 
+    fun activeUserId(): String = firestore?.currentUidOrNull() ?: "local"
+
     suspend fun syncUserProfile(uid: String, nombre: String, email: String, rol: String): UserEntity {
         val remote = firestore?.ensureUserProfile(nombre, email, rol)?.getOrNull()
         val entity = remote ?: UserEntity(
@@ -128,13 +130,60 @@ class LegalRepository(
         return entity
     }
 
+    fun observeRemoteUserProfile(): Flow<UserEntity?>? = firestore?.observeUserProfile()
     fun observeRemoteClients(): Flow<List<ClientEntity>>? = firestore?.observeClients()
     fun observeRemoteCases(): Flow<List<CaseEntity>>? = firestore?.observeCases()
     fun observeRemoteDocuments(): Flow<List<DocumentEntity>>? = firestore?.observeDocuments()
     fun observeRemoteEvents(): Flow<List<DeadlineEntity>>? = firestore?.observeEvents()
+    fun observeRemoteConversations(): Flow<List<ConversationEntity>>? = firestore?.observeConversations()
+    fun observeRemoteMessages(convId: String): Flow<List<MessageEntity>>? = firestore?.observeMessages(convId)
+    fun observeRemoteContractAnalyses(): Flow<List<ContractAnalysisEntity>>? = firestore?.observeContractAnalyses()
+    fun observeRemoteContractFindings(analysisId: String): Flow<List<ContractFindingEntity>>? =
+        firestore?.observeContractFindings(analysisId)
+    fun observeRemoteAuditLogs(): Flow<List<AuditLogEntity>>? = firestore?.observeAuditLogs()
+
+    suspend fun cacheRemoteUserProfile(user: UserEntity) {
+        dao.insertUser(user)
+    }
+
+    suspend fun reconcileRemoteClients(items: List<ClientEntity>) {
+        dao.reconcileClients(items)
+    }
+
+    suspend fun reconcileRemoteCases(items: List<CaseEntity>) {
+        dao.reconcileCases(items)
+    }
+
+    suspend fun reconcileRemoteDocuments(items: List<DocumentEntity>) {
+        dao.reconcileDocuments(items)
+    }
+
+    suspend fun reconcileRemoteEvents(items: List<DeadlineEntity>) {
+        dao.reconcileDeadlines(items)
+    }
+
+    suspend fun reconcileRemoteConversations(items: List<ConversationEntity>) {
+        dao.reconcileConversations(items)
+    }
+
+    suspend fun reconcileRemoteContractAnalyses(items: List<ContractAnalysisEntity>) {
+        dao.reconcileContractAnalyses(items)
+    }
+
+    suspend fun cacheRemoteMessages(items: List<MessageEntity>) {
+        if (items.isNotEmpty()) dao.insertMessages(items)
+    }
+
+    suspend fun cacheRemoteContractFindings(items: List<ContractFindingEntity>) {
+        if (items.isNotEmpty()) dao.insertFindings(items)
+    }
+
+    suspend fun cacheRemoteAuditLogs(items: List<AuditLogEntity>) {
+        if (items.isNotEmpty()) dao.insertAuditLogs(items)
+    }
 
     suspend fun cacheRemoteClients(items: List<ClientEntity>) {
-        items.forEach { dao.insertClient(it) }
+        if (items.isNotEmpty()) dao.insertClients(items)
     }
 
     suspend fun cacheRemoteCases(items: List<CaseEntity>) {
@@ -142,7 +191,7 @@ class LegalRepository(
     }
 
     suspend fun cacheRemoteDocuments(items: List<DocumentEntity>) {
-        items.forEach { dao.insertDocument(it) }
+        if (items.isNotEmpty()) dao.insertDocuments(items)
     }
 
     suspend fun cacheRemoteEvents(items: List<DeadlineEntity>) {
@@ -325,7 +374,7 @@ class LegalRepository(
     suspend fun saveClient(client: ClientEntity, isUpdate: Boolean = false): Result<Unit> {
         dao.insertClient(client)
         val cloudResult = firestore?.saveClient(client, isUpdate) ?: Result.success(Unit)
-        recordAudit("local", if (isUpdate) "ACTUALIZAR_CLIENTE" else "CREAR_CLIENTE", "CRM_CLIENTES", "Cliente ${client.nombre} ${client.apellido}")
+        recordAudit(activeUserId(), if (isUpdate) "ACTUALIZAR_CLIENTE" else "CREAR_CLIENTE", "CRM_CLIENTES", "Cliente ${client.nombre} ${client.apellido}")
         return cloudResult
     }
 
@@ -338,21 +387,21 @@ class LegalRepository(
     suspend fun addCase(caseEntity: CaseEntity): Result<Unit> {
         dao.insertCase(caseEntity)
         val cloudResult = firestore?.createCase(caseEntity) ?: Result.success(Unit)
-        recordAudit("local", "CREAR_EXPEDIENTE", "EXPEDIENTES", "Expediente ${caseEntity.caseNumber} (${caseEntity.status})")
+        recordAudit(activeUserId(), "CREAR_EXPEDIENTE", "EXPEDIENTES", "Expediente ${caseEntity.caseNumber} (${caseEntity.status})")
         return cloudResult
     }
 
     suspend fun updateCase(caseEntity: CaseEntity): Result<Unit> {
         dao.updateCase(caseEntity)
         val cloudResult = firestore?.updateCase(caseEntity) ?: Result.success(Unit)
-        recordAudit("local", "ACTUALIZAR_EXPEDIENTE", "EXPEDIENTES", "Expediente ${caseEntity.caseNumber} -> ${caseEntity.status}")
+        recordAudit(activeUserId(), "ACTUALIZAR_EXPEDIENTE", "EXPEDIENTES", "Expediente ${caseEntity.caseNumber} -> ${caseEntity.status}")
         return cloudResult
     }
 
     suspend fun deleteCase(caseEntity: CaseEntity): Result<Unit> {
         dao.deleteCase(caseEntity)
         val cloudResult = firestore?.deleteCase(caseEntity.id) ?: Result.success(Unit)
-        recordAudit("local", "ELIMINAR_EXPEDIENTE", "EXPEDIENTES", "Expediente eliminado: ${caseEntity.caseNumber}")
+        recordAudit(activeUserId(), "ELIMINAR_EXPEDIENTE", "EXPEDIENTES", "Expediente eliminado: ${caseEntity.caseNumber}")
         return cloudResult
     }
 
@@ -363,7 +412,7 @@ class LegalRepository(
             dao.refreshCaseDocumentCount(doc.expedienteId)
         }
         val cloudResult = firestore?.saveDocument(doc, isUpdate) ?: Result.success(Unit)
-        recordAudit("local", if (isUpdate) "ACTUALIZAR_DOCUMENTO" else "GUARDAR_DOCUMENTO", "DOCUMENTOS", "${doc.nombre} v${doc.version} (${doc.estadoRevision})")
+        recordAudit(activeUserId(), if (isUpdate) "ACTUALIZAR_DOCUMENTO" else "GUARDAR_DOCUMENTO", "DOCUMENTOS", "${doc.nombre} v${doc.version} (${doc.estadoRevision})")
         return cloudResult
     }
 
@@ -544,7 +593,7 @@ class LegalRepository(
             languageMode = languageMode
         )
         logAiExecution(
-            userId = "local",
+            userId = activeUserId(),
             role = role,
             workspaceId = "ws-general",
             agentId = agentSpec?.id ?: "ag-legislacion",
@@ -576,7 +625,7 @@ class LegalRepository(
         val t0 = System.currentTimeMillis()
         val res = studioAiService.generateLegalSummary(profile, sourceName, sourceText, agentSpec)
         logAiExecution(
-            userId = "local",
+            userId = activeUserId(),
             role = role,
             workspaceId = workspaceId,
             agentId = agentSpec?.id ?: "ag-resumidor",
@@ -603,7 +652,7 @@ class LegalRepository(
         val t0 = System.currentTimeMillis()
         val res = studioAiService.generateStrategicAnalysis(caseTitle, factsAndContext, fuero)
         logAiExecution(
-            userId = "local",
+            userId = activeUserId(),
             role = role,
             workspaceId = workspaceId,
             agentId = "ag-orquestador",
@@ -642,7 +691,7 @@ class LegalRepository(
             pagesTotal = pagesTotal
         )
         logAiExecution(
-            userId = "local",
+            userId = activeUserId(),
             role = role,
             workspaceId = workspaceId,
             agentId = "ag-resumidor",
@@ -711,14 +760,14 @@ class LegalRepository(
         dao.insertContractAnalysis(analysisEntity)
         dao.insertFindings(findingEntities)
         firestore?.saveContractAnalysis(analysisEntity, findingEntities)
-        recordAudit("local", "ANALISIS_CONTRATO", "ANALISIS_CONTRATOS", "Análisis '$documentName' • Riesgo: ${output.overallRisk}")
+        recordAudit(activeUserId(), "ANALISIS_CONTRATO", "ANALISIS_CONTRATOS", "Análisis '$documentName' • Riesgo: ${output.overallRisk}")
         return Result.success(analysisEntity to findingEntities)
     }
 
     suspend fun markContractReviewed(analysis: ContractAnalysisEntity): Result<Unit> {
         dao.markContractReviewed(analysis.id, true)
         val res = firestore?.markContractReviewed(analysis.id, true, analysis.recomendaciones) ?: Result.success(Unit)
-        recordAudit("local", "APROBAR_ANALISIS_CONTRATO", "ANALISIS_CONTRATOS", "Revisión aprobada para ${analysis.nombreDocumento}")
+        recordAudit(activeUserId(), "APROBAR_ANALISIS_CONTRATO", "ANALISIS_CONTRATOS", "Revisión aprobada para ${analysis.nombreDocumento}")
         return res
     }
 
@@ -726,7 +775,7 @@ class LegalRepository(
     suspend fun addDeadline(deadline: DeadlineEntity): Result<Unit> {
         dao.insertDeadline(deadline)
         val res = firestore?.saveEvent(deadline, isUpdate = false) ?: Result.success(Unit)
-        recordAudit("local", "AGENDAR_EVENTO", "AGENDA_PLAZOS", "${deadline.eventType}: ${deadline.title}")
+        recordAudit(activeUserId(), "AGENDAR_EVENTO", "AGENDA_PLAZOS", "${deadline.eventType}: ${deadline.title}")
         return res
     }
 

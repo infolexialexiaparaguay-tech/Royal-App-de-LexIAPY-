@@ -588,3 +588,10 @@ data class ChatMessage(
     val workspaceId: String = "ws-general",
     val languageMode: String = "es-PY"
 )
+
+enum class CloudSyncStatus(val label: String, val detail: String) {
+    LOCAL("Local", "Solo caché local (sin sesión nube)"),
+    SYNCING("Sincronizando", "Conectando streams en tiempo real con Firestore..."),
+    LIVE("En vivo", "Sincronización Firestore en tiempo real activa"),
+    ERROR("Reintentando", "Error temporal en nube; respaldo local activo")
+}

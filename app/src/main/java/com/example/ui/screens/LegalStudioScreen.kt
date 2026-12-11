@@ -112,14 +112,30 @@ private fun StudioGeneratorTab(
     onExportPdf: (DocumentEntity) -> Unit,
     onExportDocx: (DocumentEntity) -> Unit
 ) {
-    var selectedTemplate by remember(templates) { mutableStateOf(templates.firstOrNull()) }
+    var selectedTemplateId by remember { mutableStateOf(templates.firstOrNull()?.id) }
+    LaunchedEffect(templates) {
+        if (templates.isNotEmpty() && templates.none { it.id == selectedTemplateId }) {
+            selectedTemplateId = templates.first().id
+        }
+    }
+    val selectedTemplate = templates.firstOrNull { it.id == selectedTemplateId } ?: templates.firstOrNull()
+
     var customName by remember { mutableStateOf("") }
     var useAiRefine by remember { mutableStateOf(true) }
     val varValues = remember(selectedTemplate?.id) { mutableStateMapOf<String, String>() }
 
-    var activeDoc by remember(documents) { mutableStateOf(documents.firstOrNull()) }
-    var editorText by remember(activeDoc?.id, activeDoc?.version) { mutableStateOf(activeDoc?.contenido.orEmpty()) }
+    var activeDocId by remember { mutableStateOf(documents.firstOrNull()?.id) }
+    var editorText by remember { mutableStateOf(documents.firstOrNull()?.contenido.orEmpty()) }
     var compareBaseDoc by remember { mutableStateOf<DocumentEntity?>(null) }
+
+    LaunchedEffect(documents) {
+        if (documents.isNotEmpty() && activeDocId == null) {
+            val first = documents.first()
+            activeDocId = first.id
+            editorText = first.contenido
+        }
+    }
+    val activeDoc = documents.firstOrNull { it.id == activeDocId } ?: documents.firstOrNull()
 
     val pendingMarkers = remember(editorText) {
         Regex("""\[PENDIENTE[^\]]*\]|\{\{[A-Z0-9_]+\}\}""").findAll(editorText).map { it.value }.distinct().toList()
@@ -147,7 +163,7 @@ private fun StudioGeneratorTab(
             templates.forEach { tpl ->
                 FilterChip(
                     selected = selectedTemplate?.id == tpl.id,
-                    onClick = { selectedTemplate = tpl },
+                    onClick = { selectedTemplateId = tpl.id },
                     label = { Text(tpl.nombre.take(28), fontSize = 11.sp) }
                 )
             }
@@ -186,7 +202,7 @@ private fun StudioGeneratorTab(
                     Button(
                         onClick = {
                             onGenerateDocument(tpl, varValues.toMap(), customName, useAiRefine) { created ->
-                                activeDoc = created
+                                activeDocId = created.id
                                 editorText = created.contenido
                             }
                         },
@@ -214,7 +230,7 @@ private fun StudioGeneratorTab(
                         selected = activeDoc?.id == doc.id,
                         onClick = {
                             compareBaseDoc = activeDoc
-                            activeDoc = doc
+                            activeDocId = doc.id
                             editorText = doc.contenido
                         },
                         label = { Text("${doc.nombre.take(22)} v${doc.version}", fontSize = 11.sp) }

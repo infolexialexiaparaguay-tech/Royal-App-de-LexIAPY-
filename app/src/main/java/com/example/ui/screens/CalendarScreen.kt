@@ -47,6 +47,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -442,6 +443,13 @@ fun NewDeadlineDialog(
 ) {
     var selectedCaseId by remember { mutableStateOf(cases.firstOrNull()?.id ?: "") }
     var caseTitle by remember { mutableStateOf(cases.firstOrNull()?.title ?: "") }
+    LaunchedEffect(cases) {
+        if (selectedCaseId.isBlank() && caseTitle.isBlank() && cases.isNotEmpty()) {
+            val first = cases.first()
+            selectedCaseId = first.id
+            caseTitle = "${first.caseNumber} - ${first.title}"
+        }
+    }
     var title by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var selectedType by remember { mutableStateOf(JudicialEventType.AUDIENCIA) }
@@ -480,6 +488,14 @@ fun NewDeadlineDialog(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        FilterChip(
+                            selected = selectedCaseId.isBlank(),
+                            onClick = {
+                                selectedCaseId = ""
+                                caseTitle = "General"
+                            },
+                            label = { Text("General", fontSize = 10.sp) }
+                        )
                         cases.forEach { c ->
                             FilterChip(
                                 selected = selectedCaseId == c.id,

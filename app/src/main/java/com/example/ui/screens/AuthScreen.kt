@@ -55,6 +55,8 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.ui.theme.LocalRoyalPurpleColors
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
@@ -115,6 +117,12 @@ fun attemptAutoSignIn(
         } catch (e: GetCredentialCancellationException) {
             Log.w(AUTH_TAG, "Silent Google Sign-In cancelled: ${e.message}", e)
             onUnauthenticated()
+        } catch (e: NoCredentialException) {
+            Log.d(AUTH_TAG, "No saved Google credentials available for silent sign-in: ${e.message}")
+            onUnauthenticated()
+        } catch (e: GetCredentialException) {
+            Log.d(AUTH_TAG, "Credential Manager silent auto sign-in error: ${e.message}")
+            onUnauthenticated()
         } catch (e: Exception) {
             Log.d(AUTH_TAG, "Silent auto sign-in not available: ${e.message}")
             onUnauthenticated()
@@ -160,6 +168,12 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w(AUTH_TAG, "Google Sign-In cancelled: ${e.message}", e)
             onAuthCancelled()
+        } catch (e: NoCredentialException) {
+            Log.w(AUTH_TAG, "No Google account available on device: ${e.message}", e)
+            onAuthError("No hay una cuenta de Google configurada en este dispositivo. Agrega una cuenta en Ajustes e intenta nuevamente.")
+        } catch (e: GetCredentialException) {
+            Log.e(AUTH_TAG, "Google Sign-In credential error", e)
+            onAuthError(e.localizedMessage ?: "No se pudo obtener la credencial de Google.")
         } catch (e: Exception) {
             Log.e(AUTH_TAG, "Google Sign-In failed", e)
             onAuthError(e.localizedMessage ?: "No se pudo completar el inicio de sesión con Google.")

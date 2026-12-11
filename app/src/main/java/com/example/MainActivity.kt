@@ -13,6 +13,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.security.NotificationHelper
@@ -90,6 +92,7 @@ fun RoyalPurpleMainApp(
     val selectedLanguageMode by viewModel.selectedLanguageMode.collectAsStateWithLifecycle()
     val snackBarMessage by viewModel.snackBarMessage.collectAsStateWithLifecycle()
     val showSecurityDialog by viewModel.showSecurityDialog.collectAsStateWithLifecycle()
+    val cloudSyncStatus by viewModel.cloudSyncStatus.collectAsStateWithLifecycle()
 
     val workspaces by viewModel.workspaces.collectAsStateWithLifecycle()
     val cases by viewModel.cases.collectAsStateWithLifecycle()
@@ -109,6 +112,10 @@ fun RoyalPurpleMainApp(
 
     val activeWorkspaceName = workspaces.firstOrNull { it.id == activeWorkspaceId }?.nombre ?: "Despacho General"
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.onAppResumed(context)
+    }
 
     LaunchedEffect(snackBarMessage) {
         snackBarMessage?.let {
@@ -148,7 +155,12 @@ fun RoyalPurpleMainApp(
                         onOpenDrawer = { scope.launch { drawerState.open() } },
                         onOpenGlobalSearch = { viewModel.openGlobalSearch() },
                         onToggleDarkTheme = { viewModel.toggleDarkTheme() },
-                        onOpenSecurity = { viewModel.openSecurityDialog() }
+                        onOpenSecurity = { viewModel.openSecurityDialog() },
+                        cloudSyncStatus = cloudSyncStatus,
+                        onRefreshCloudSync = {
+                            viewModel.refreshCloudSync()
+                            viewModel.showFeedback("Sincronización en tiempo real: ${cloudSyncStatus.detail}")
+                        }
                     )
                 },
                 bottomBar = {
@@ -430,7 +442,8 @@ fun RoyalPurpleMainApp(
                                     },
                                     onDispatchPendingAlerts = { viewModel.dispatchPendingAlerts(context) },
                                     onToggleDeadline = { viewModel.toggleDeadline(it) },
-                                    onDeleteDeadline = { viewModel.deleteDeadline(it) }
+                                    onDeleteDeadline = { viewModel.deleteDeadline(it) },
+                                    cloudSyncStatus = cloudSyncStatus
                                 )
                             }
                         }

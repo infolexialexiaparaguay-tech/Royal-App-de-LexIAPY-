@@ -53,6 +53,7 @@ import com.example.data.local.ContractAnalysisEntity
 import com.example.data.local.DeadlineEntity
 import com.example.data.local.DocumentEntity
 import com.example.data.model.CaseStatus
+import com.example.data.model.CloudSyncStatus
 import com.example.data.model.DocumentReviewStatus
 import com.example.data.model.LegalField
 
@@ -67,7 +68,8 @@ fun AnalyticsScreen(
     auditLogs: List<String>,
     onExportExcel: (android.content.Context) -> Unit,
     onExportPdf: (android.content.Context) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cloudSyncStatus: CloudSyncStatus = CloudSyncStatus.LOCAL
 ) {
     val context = LocalContext.current
     val totalCases = cases.size
@@ -331,7 +333,17 @@ fun AnalyticsScreen(
                 )
                 IntegrationStatusRow("Motor IA Gemini + RAG Híbrido + TTS", "Activo", Color(0xFF10B981))
                 IntegrationStatusRow("Verificador de Citas Oficiales (BACN/CSJ)", "Activo", Color(0xFF10B981))
-                IntegrationStatusRow("Persistencia Local + Cloud Firestore", "Activo", Color(0xFF10B981))
+                val syncColor = when (cloudSyncStatus) {
+                    CloudSyncStatus.LIVE -> Color(0xFF10B981)
+                    CloudSyncStatus.SYNCING -> Color(0xFFF59E0B)
+                    CloudSyncStatus.ERROR -> Color(0xFFEF4444)
+                    CloudSyncStatus.LOCAL -> Color(0xFF6B7280)
+                }
+                IntegrationStatusRow(
+                    "Persistencia Local + Cloud Firestore",
+                    cloudSyncStatus.detail,
+                    syncColor
+                )
                 IntegrationStatusRow("Exportación PDF / DOCX / CSV", "Activo", Color(0xFF10B981))
                 IntegrationStatusRow("Motor Firecrawl v2 (Extracción Normativa)", "Requiere servidor backend", Color(0xFFF59E0B))
                 IntegrationStatusRow("Portal Judicial CSJ (Expediente Electrónico)", "Requiere credencial CSJ", Color(0xFFF59E0B))

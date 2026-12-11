@@ -35,7 +35,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -50,6 +52,7 @@ class LexiaViewModel(
 
     private val database = LexiaDatabase.getDatabase(application)
     private val firestoreRepo = FirestoreRepository(application)
+    private val prefsManager = UserPreferencesManager(application)
     val repository = LegalRepository(dao = database.lexiaDao(), firestore = firestoreRepo)
 
     // 5-Pillar + Sub-tab Navigation (Default: Centro IA per user preference)
@@ -96,10 +99,25 @@ class LexiaViewModel(
     private val _selectedLanguageMode = MutableStateFlow("es-PY")
     val selectedLanguageMode: StateFlow<String> = _selectedLanguageMode.asStateFlow()
 
+    private val _cloudSyncStatus = MutableStateFlow(CloudSyncStatus.LOCAL)
+    val cloudSyncStatus: StateFlow<CloudSyncStatus> = _cloudSyncStatus.asStateFlow()
+
+    private val _lastCloudSyncEpochMs = MutableStateFlow<Long?>(null)
+    val lastCloudSyncEpochMs: StateFlow<Long?> = _lastCloudSyncEpochMs.asStateFlow()
+
+    private val _nowEpochMs = MutableStateFlow(System.currentTimeMillis())
+    private val cloudSyncJobs = mutableListOf<Job>()
+    private val syncedConvIds = mutableSetOf<String>()
+    private val syncedAnalysisIds = mutableSetOf<String>()
+
     // Reactive Flows from Room v3 (19 tables)
     val clients: StateFlow<List<ClientEntity>> = repository.allClients.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
     val cases: StateFlow<List<CaseEntity>> = repository.allCases.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
-    val deadlines: StateFlow<List<DeadlineEntity>> = repository.allDeadlines.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val deadlines: StateFlow<List<DeadlineEntity>> = combine(repository.allDeadlines, _nowEpochMs) { items, now ->
+        items.map { d ->
+            d.copy(businessDaysRemaining = ParaguayDeadlineCalculator.remainingBusinessDays(d.dueDateMillis, now))
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
     val allDocuments: StateFlow<List<DocumentEntity>> = repository.allDocuments.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
     val templates: StateFlow<List<TemplateEntity>> = repository.allTemplates.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
     val savedConversations: StateFlow<List<ConversationEntity>> = repository.allConversations.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -203,17 +221,58 @@ class LexiaViewModel(
 
     init {
         viewModelScope.launch {
+            runCatching { prefsManager.preferencesFlow.first() }.getOrNull()?.let { prefs ->
+                _isDarkTheme.value = prefs.isDarkTheme
+                _royalRole.value = prefs.royalRole
+                _platformRole.value = prefs.royalRole.toPlatformRole()
+                if (prefs.royalRole == RoyalRole.CLIENTE_CORPORATIVO) {
+                    _userProfile.value = UserProfile.CIUDADANO
+                }
+                _activeWorkspaceId.value = prefs.activeWorkspaceId
+                val agent = LegalAgentRegistry.findById(prefs.selectedAgentId)
+                _selectedAgentId.value = agent.id
+                _selectedFuero.value = agent.defaultFuero
+                _selectedLanguageMode.value = prefs.selectedLanguageMode
+            }
             repository.seedNormativeCatalogIfNeeded()
             _lawSearchResults.value = repository.getAllLaws()
             initializeDefaultChat()
             syncAuthenticatedUserAndCloud()
         }
+        viewModelScope.launch {
+            while (isActive) {
+                delay(60_000L)
+                _nowEpochMs.value = System.currentTimeMillis()
+            }
+        }
+    }
+
+    fun refreshCloudSync() {
+        syncAuthenticatedUserAndCloud()
+    }
+
+    fun onAppResumed(context: Context) {
+        _nowEpochMs.value = System.currentTimeMillis()
+        if (_cloudSyncStatus.value == CloudSyncStatus.ERROR) {
+            refreshCloudSync()
+        }
+        dispatchPendingAlerts(context, silent = true)
     }
 
     private fun syncAuthenticatedUserAndCloud() {
+        cloudSyncJobs.forEach { it.cancel() }
+        cloudSyncJobs.clear()
+        syncedConvIds.clear()
+        syncedAnalysisIds.clear()
+
         val firebaseUser = Firebase.auth.currentUser
-        if (firebaseUser == null || currentUserId.isBlank()) return
-        viewModelScope.launch {
+        if (firebaseUser == null || currentUserId.isBlank()) {
+            _cloudSyncStatus.value = CloudSyncStatus.LOCAL
+            return
+        }
+        _cloudSyncStatus.value = CloudSyncStatus.SYNCING
+
+        cloudSyncJobs += viewModelScope.launch {
             val synced = repository.syncUserProfile(
                 uid = firebaseUser.uid,
                 nombre = firebaseUser.displayName ?: "Profesional Legal",
@@ -222,21 +281,83 @@ class LexiaViewModel(
             )
             repository.recordAudit(firebaseUser.uid, "INICIO_SESION", "AUTENTICACION", "Sesión Google verificada (${synced.email})")
         }
-        observeRemoteStream(repository.observeRemoteClients()) { repository.cacheRemoteClients(it) }
-        observeRemoteStream(repository.observeRemoteCases()) { repository.cacheRemoteCases(it) }
-        observeRemoteStream(repository.observeRemoteDocuments()) { repository.cacheRemoteDocuments(it) }
-        observeRemoteStream(repository.observeRemoteEvents()) { repository.cacheRemoteEvents(it) }
+
+        repository.observeRemoteUserProfile()?.let { profileFlow ->
+            cloudSyncJobs += viewModelScope.launch {
+                profileFlow.catch { error ->
+                    handleCloudStreamError(error)
+                }.collect { user ->
+                    if (user != null) {
+                        repository.cacheRemoteUserProfile(user)
+                    }
+                    markCloudSyncLive()
+                }
+            }
+        }
+
+        observeRemoteStream(repository.observeRemoteClients()) { repository.reconcileRemoteClients(it) }
+        observeRemoteStream(repository.observeRemoteCases()) { repository.reconcileRemoteCases(it) }
+        observeRemoteStream(repository.observeRemoteDocuments()) { repository.reconcileRemoteDocuments(it) }
+        observeRemoteStream(repository.observeRemoteEvents()) { repository.reconcileRemoteEvents(it) }
+        observeRemoteStream(repository.observeRemoteConversations()) { convs ->
+            repository.reconcileRemoteConversations(convs)
+            convs.take(8).forEach { attachConversationMessagesSync(it.id) }
+        }
+        observeRemoteStream(repository.observeRemoteContractAnalyses()) { analyses ->
+            repository.reconcileRemoteContractAnalyses(analyses)
+            analyses.take(10).forEach { attachContractFindingsSync(it.id) }
+        }
+        observeRemoteStream(repository.observeRemoteAuditLogs()) { repository.cacheRemoteAuditLogs(it) }
+    }
+
+    private fun attachConversationMessagesSync(convId: String) {
+        if (convId.isBlank() || !syncedConvIds.add(convId)) return
+        val remoteFlow = repository.observeRemoteMessages(convId) ?: return
+        cloudSyncJobs += viewModelScope.launch {
+            remoteFlow.catch { error ->
+                handleCloudStreamError(error)
+            }.collect { messages ->
+                repository.cacheRemoteMessages(messages)
+                markCloudSyncLive()
+            }
+        }
+    }
+
+    private fun attachContractFindingsSync(analysisId: String) {
+        if (analysisId.isBlank() || !syncedAnalysisIds.add(analysisId)) return
+        val remoteFlow = repository.observeRemoteContractFindings(analysisId) ?: return
+        cloudSyncJobs += viewModelScope.launch {
+            remoteFlow.catch { error ->
+                handleCloudStreamError(error)
+            }.collect { findings ->
+                repository.cacheRemoteContractFindings(findings)
+                markCloudSyncLive()
+            }
+        }
     }
 
     private fun <T> observeRemoteStream(flow: Flow<List<T>>?, onItems: suspend (List<T>) -> Unit) {
         if (flow == null) return
-        viewModelScope.launch {
+        cloudSyncJobs += viewModelScope.launch {
             flow.catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                Log.w(VM_TAG, "Cloud sync stream error: ${(firestoreError ?: error).message}")
-            }.collect { onItems(it) }
+                handleCloudStreamError(error)
+            }.collect { items ->
+                onItems(items)
+                markCloudSyncLive()
+            }
         }
+    }
+
+    private fun markCloudSyncLive() {
+        _cloudSyncStatus.value = CloudSyncStatus.LIVE
+        _lastCloudSyncEpochMs.value = System.currentTimeMillis()
+    }
+
+    private fun handleCloudStreamError(error: Throwable) {
+        val firestoreError = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        Log.w(VM_TAG, "Cloud sync stream error: ${(firestoreError ?: error).message}")
+        _cloudSyncStatus.value = CloudSyncStatus.ERROR
     }
 
     private fun initializeDefaultChat() {
@@ -275,15 +396,21 @@ class LexiaViewModel(
     fun openGlobalSearch() { _showGlobalSearch.value = true }
     fun closeGlobalSearch() { _showGlobalSearch.value = false }
     fun onGlobalSearchChanged(q: String) { _globalSearchQuery.value = q }
-    fun toggleDarkTheme() { _isDarkTheme.value = !_isDarkTheme.value }
+    fun toggleDarkTheme() {
+        val next = !_isDarkTheme.value
+        _isDarkTheme.value = next
+        viewModelScope.launch { prefsManager.setDarkTheme(next) }
+    }
     fun selectWorkspace(workspaceId: String) {
         _activeWorkspaceId.value = workspaceId
         workspaces.value.firstOrNull { it.id == workspaceId }?.linkedCaseId?.takeIf { it.isNotBlank() }?.let { _linkedChatCaseId.value = it }
+        viewModelScope.launch { prefsManager.setActiveWorkspaceId(workspaceId) }
     }
     fun selectAgent(agentId: String) {
         val spec = LegalAgentRegistry.findById(agentId)
         _selectedAgentId.value = spec.id
         _selectedFuero.value = spec.defaultFuero
+        viewModelScope.launch { prefsManager.setSelectedAgentId(spec.id) }
         showFeedback("Agente activo: ${spec.name}")
     }
     fun togglePlainLanguageChat() {
@@ -291,14 +418,19 @@ class LexiaViewModel(
         showFeedback(if (_userProfile.value == UserProfile.CIUDADANO) "Lenguaje claro activado en Chat" else "Modo técnico forense activado")
     }
     fun toggleLanguageMode() {
-        _selectedLanguageMode.value = if (_selectedLanguageMode.value == "es-PY") "gn-PY" else "es-PY"
-        showFeedback(if (_selectedLanguageMode.value == "gn-PY") "Modo bilingüe Castellano + Guaraní activado" else "Idioma Castellano (es-PY)")
+        val next = if (_selectedLanguageMode.value == "es-PY") "gn-PY" else "es-PY"
+        _selectedLanguageMode.value = next
+        viewModelScope.launch { prefsManager.setSelectedLanguageMode(next) }
+        showFeedback(if (next == "gn-PY") "Modo bilingüe Castellano + Guaraní activado" else "Idioma Castellano (es-PY)")
     }
     fun setRoyalRole(role: RoyalRole) {
         _royalRole.value = role
         _platformRole.value = role.toPlatformRole()
         if (role == RoyalRole.CLIENTE_CORPORATIVO) _userProfile.value = UserProfile.CIUDADANO
-        viewModelScope.launch { repository.recordAudit(currentUserId, "CAMBIO_ROL_RBAC", "SEGURIDAD_RBAC", "Rol activo: ${role.label}") }
+        viewModelScope.launch {
+            prefsManager.setRoyalRole(role)
+            repository.recordAudit(currentUserId, "CAMBIO_ROL_RBAC", "SEGURIDAD_RBAC", "Rol activo: ${role.label}")
+        }
         showFeedback("Rol activo: ${role.label}")
     }
 
@@ -463,7 +595,10 @@ class LexiaViewModel(
             showFeedback(if (res.isSuccess) "Consulta guardada en expediente" else "Guardado local completado")
         }
     }
-    fun observeConversationMessages(convId: String) = repository.observeMessagesByConversation(convId)
+    fun observeConversationMessages(convId: String): Flow<List<MessageEntity>> {
+        attachConversationMessagesSync(convId)
+        return repository.observeMessagesByConversation(convId)
+    }
 
     // Laws, Cases, Clients, Documents, Contracts, Deadlines, Security, Exports
     fun onLawSearchQueryChanged(query: String) { _lawSearchQuery.value = query; _lawSearchResults.value = repository.searchLaws(query, _selectedLawField.value) }
@@ -564,7 +699,10 @@ class LexiaViewModel(
             DocumentExporter.shareBinaryExport(context, bytes, doc.nombre, doc.nombre.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(40) + ".docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
         }.onFailure { showFeedback("Error DOCX: ${it.localizedMessage}") }
     }
-    fun selectAnalysis(id: String?) { _selectedAnalysisId.value = id }
+    fun selectAnalysis(id: String?) {
+        _selectedAnalysisId.value = id
+        if (id != null) attachContractFindingsSync(id)
+    }
     fun analyzeContractText(docId: String, docName: String, text: String) {
         if (_isAnalyzingContract.value) return
         viewModelScope.launch {
@@ -580,21 +718,39 @@ class LexiaViewModel(
         if (!canEditData()) return
         viewModelScope.launch {
             val safeDays = businessDays.coerceAtLeast(1)
-            val calc = ParaguayDeadlineCalculator.calculateCustomDeadline(title.trim(), eventType.label, safeDays, DeadlineDayType.HABILES, System.currentTimeMillis())
-            val d = DeadlineEntity(UUID.randomUUID().toString(), caseId.ifBlank { "general" }, caseTitle.ifBlank { "General" }, title.trim(), description.trim(), eventType.name, calc.dueDateEpochMs, safeDays, isFatal, false, reminderDaysBefore.coerceIn(0, 90), false, reminderHour.coerceIn(0, 23))
+            val now = System.currentTimeMillis()
+            _nowEpochMs.value = now
+            val calc = ParaguayDeadlineCalculator.calculateCustomDeadline(title.trim(), eventType.label, safeDays, DeadlineDayType.HABILES, now, now)
+            val liveRemaining = ParaguayDeadlineCalculator.remainingBusinessDays(calc.dueDateEpochMs, now)
+            val d = DeadlineEntity(UUID.randomUUID().toString(), caseId.ifBlank { "general" }, caseTitle.ifBlank { "General" }, title.trim(), description.trim(), eventType.name, calc.dueDateEpochMs, liveRemaining, isFatal, false, reminderDaysBefore.coerceIn(0, 90), false, reminderHour.coerceIn(0, 23))
             repository.addDeadline(d); _showNewDeadlineDialog.value = false
-            if (safeDays <= d.reminderDaysBefore && NotificationHelper.sendDeadlineNotification(context, d.id.hashCode(), "Royal Purple Tech: ${eventType.label}", "${d.title} (${d.caseTitle})")) {
+            if (liveRemaining <= d.reminderDaysBefore && NotificationHelper.sendDeadlineNotification(context, d.id.hashCode(), "Royal Purple Tech: ${eventType.label}", "${d.title} (${d.caseTitle})")) {
                 repository.markDeadlineAlertSent(d, currentUserId, "Notificación enviada: ${d.title}")
             }
-            showFeedback("${eventType.label} agendada ($safeDays días)")
+            showFeedback("${eventType.label} agendada ($liveRemaining días hábiles)")
         }
     }
-    fun dispatchPendingAlerts(context: Context) {
+    fun dispatchPendingAlerts(context: Context, silent: Boolean = false) {
         viewModelScope.launch {
-            val pending = deadlines.value.filter { !it.isCompleted && !it.alertSent && it.businessDaysRemaining <= it.reminderDaysBefore }
+            val now = System.currentTimeMillis()
+            _nowEpochMs.value = now
+            val currentList = deadlines.value.ifEmpty { repository.allDeadlines.first() }
+            val pending = currentList.filter { d ->
+                val remaining = ParaguayDeadlineCalculator.remainingBusinessDays(d.dueDateMillis, now)
+                !d.isCompleted && !d.alertSent && remaining <= d.reminderDaysBefore
+            }
             var sentCount = 0
-            pending.forEach { d -> if (NotificationHelper.sendDeadlineNotification(context, d.id.hashCode(), "Vencimiento: ${d.title}", d.caseTitle)) { repository.markDeadlineAlertSent(d, currentUserId, "Alerta: ${d.title}"); sentCount++ } }
-            showFeedback(if (sentCount > 0) "$sentCount notificación(es) enviadas" else "Sin alertas pendientes o permiso requerido")
+            pending.forEach { d ->
+                if (NotificationHelper.sendDeadlineNotification(context, d.id.hashCode(), "Vencimiento: ${d.title}", d.caseTitle)) {
+                    repository.markDeadlineAlertSent(d, currentUserId, "Alerta: ${d.title}")
+                    sentCount++
+                }
+            }
+            if (sentCount > 0) {
+                showFeedback("$sentCount notificación(es) enviadas")
+            } else if (!silent) {
+                showFeedback("Sin alertas pendientes o permiso requerido")
+            }
         }
     }
     fun toggleDeadline(d: DeadlineEntity) { if (canEditData()) viewModelScope.launch { repository.toggleDeadlineCompleted(d); showFeedback("Estado actualizado") } }
@@ -610,7 +766,9 @@ class LexiaViewModel(
     fun lockVault() { _isVaultUnlocked.value = false; showFeedback("Bóveda bloqueada") }
     fun exportExcel(context: Context) {
         if (repository.requirePermission(_royalRole.value, RbacAction.EXPORT_REPORTS).isFailure) { showFeedback("Sin permiso de exportación."); return }
-        DocumentExporter.shareExport(context, DocumentExporter.generateExcelCsv(cases.value, deadlines.value), "Reporte_RoyalPurpleTech.csv", "Reporte_RoyalPurpleTech.csv", "text/csv")
+        runCatching {
+            DocumentExporter.shareExport(context, DocumentExporter.generateExcelCsv(cases.value, deadlines.value), "Reporte_RoyalPurpleTech.csv", "Reporte_RoyalPurpleTech.csv", "text/csv")
+        }.onFailure { showFeedback("Error CSV: ${it.localizedMessage}") }
     }
     fun exportPrintablePdf(context: Context) {
         if (repository.requirePermission(_royalRole.value, RbacAction.EXPORT_REPORTS).isFailure) { showFeedback("Sin permiso de exportación."); return }

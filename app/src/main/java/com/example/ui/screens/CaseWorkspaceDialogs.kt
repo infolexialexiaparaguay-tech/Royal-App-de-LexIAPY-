@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -463,11 +464,20 @@ fun ContractAnalysisDialog(
     onSelectAnalysis: (String) -> Unit,
     onRunAnalysis: (docName: String, text: String) -> Unit,
     onMarkReviewed: (ContractAnalysisEntity) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    caseDocuments: List<DocumentEntity> = emptyList(),
+    initialDocId: String = "",
+    onRunAnalysisWithDocId: ((docId: String, docName: String, text: String) -> Unit)? = null
 ) {
+    var selectedDocId by remember { mutableStateOf(initialDocId.ifBlank { caseDocuments.firstOrNull()?.id ?: "" }) }
     var docName by remember { mutableStateOf(initialTitle) }
     var contractText by remember { mutableStateOf(initialText) }
-    var activeAnalysisId by remember(existingAnalyses) { mutableStateOf(existingAnalyses.firstOrNull()?.id) }
+    var activeAnalysisId by remember(existingAnalyses) {
+        mutableStateOf(
+            existingAnalyses.firstOrNull { a -> caseDocuments.any { it.id == a.documentoId } }?.id
+                ?: existingAnalyses.firstOrNull()?.id
+        )
+    }
 
     val activeAnalysis = existingAnalyses.firstOrNull { it.id == activeAnalysisId }
 
@@ -479,6 +489,34 @@ fun ContractAnalysisDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (caseDocuments.isNotEmpty()) {
+                    Text("Documento del Expediente:", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        caseDocuments.forEach { d ->
+                            FilterChip(
+                                selected = selectedDocId == d.id,
+                                onClick = {
+                                    selectedDocId = d.id
+                                    docName = d.nombre
+                                    contractText = d.contenido
+                                },
+                                label = { Text("${d.nombre.take(22)} v${d.version}", fontSize = 10.sp) }
+                            )
+                        }
+                        FilterChip(
+                            selected = selectedDocId.isBlank(),
+                            onClick = {
+                                selectedDocId = ""
+                                docName = initialTitle
+                                contractText = ""
+                            },
+                            label = { Text("Texto libre", fontSize = 10.sp) }
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = docName,
                     onValueChange = { docName = it },
@@ -495,7 +533,14 @@ fun ContractAnalysisDialog(
                         .height(120.dp)
                 )
                 Button(
-                    onClick = { onRunAnalysis(docName.ifBlank { "Contrato" }, contractText) },
+                    onClick = {
+                        val cleanName = docName.ifBlank { "Contrato" }
+                        if (onRunAnalysisWithDocId != null) {
+                            onRunAnalysisWithDocId(selectedDocId, cleanName, contractText)
+                        } else {
+                            onRunAnalysis(cleanName, contractText)
+                        }
+                    },
                     enabled = contractText.isNotBlank() && !isAnalyzing,
                     modifier = Modifier.fillMaxWidth()
                 ) {

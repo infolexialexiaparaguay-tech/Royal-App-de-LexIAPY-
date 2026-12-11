@@ -16,6 +16,7 @@ import com.example.data.domain.CitationVerificationService
 import com.example.data.domain.DeadlineDayType
 import com.example.data.domain.ParaguayDeadlineCalculator
 import com.example.data.local.CaseEntity
+import com.example.data.local.ClientEntity
 import com.example.data.local.DeadlineEntity
 import com.example.data.local.LexiaDatabase
 import com.example.data.model.CorpusCollection
@@ -37,6 +38,7 @@ import com.example.ui.viewmodel.GovernanceTab
 import com.example.ui.viewmodel.KnowledgeTab
 import com.example.ui.viewmodel.LegalContextSubTab
 import com.example.ui.viewmodel.StudioTab
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -76,6 +78,68 @@ class LexiaLegalDomainAndScreensTest {
         assertTrue(result.skippedHolidaysAndWeekends.any { it.contains("Independencia Nacional") })
         assertTrue(ParaguayDeadlineCalculator.officialPortals.any { it.url.contains("gacetaoficial.gov.py") })
         assertTrue(ParaguayDeadlineCalculator.officialPortals.size >= 9)
+
+        // Live countdown: from May 13 2027 to May 17 2027 must be 1 judicial business day (skips 14, 15, 16)
+        assertEquals(
+            1,
+            ParaguayDeadlineCalculator.remainingBusinessDays(result.dueDateEpochMs, baseCal.timeInMillis)
+        )
+        // Same day -> 0 remaining
+        assertEquals(
+            0,
+            ParaguayDeadlineCalculator.remainingBusinessDays(result.dueDateEpochMs, result.dueDateEpochMs)
+        )
+        // Overdue: on May 18 2027 (Tue) for due May 17 (Mon) -> -1 business day
+        val tueCal = Calendar.getInstance(tz).apply {
+            clear()
+            set(2027, Calendar.MAY, 18, 10, 0, 0)
+        }
+        assertEquals(
+            -1,
+            ParaguayDeadlineCalculator.remainingBusinessDays(result.dueDateEpochMs, tueCal.timeInMillis)
+        )
+    }
+
+    @Test
+    fun `LexiaDao reconcileCases and reconcileClients remove deleted cloud records atomically`() = runTest {
+        val db = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            LexiaDatabase::class.java
+        ).allowMainThreadQueries().build()
+        try {
+            val dao = db.lexiaDao()
+            val c1 = ClientEntity("cli-1", "Ana", "López", "111", "", "", "")
+            val c2 = ClientEntity("cli-2", "Luis", "Pérez", "222", "", "", "")
+            dao.insertClients(listOf(c1, c2))
+            assertEquals(2, dao.getAllClients().first().size)
+
+            // Cloud snapshot only contains c2 -> c1 must be reconciled (deleted)
+            dao.reconcileClients(listOf(c2.copy(estadoCrm = "COTIZADO")))
+            val remainingClients = dao.getAllClients().first()
+            assertEquals(1, remainingClients.size)
+            assertEquals("cli-2", remainingClients.first().id)
+            assertEquals("COTIZADO", remainingClients.first().estadoCrm)
+
+            val caseA = CaseEntity(
+                id = "k-1", caseNumber = "EXP-1", title = "Caso Uno",
+                court = "Juzgado", secretary = "Sec 1", judge = "Juez",
+                clientId = "cli-2", clientName = "Luis", counterpartyName = "X",
+                legalField = "CIVIL_COMERCIAL", status = "ABIERTO",
+                isEncrypted = true, encryptionHash = "hash12345678901234", notes = "", documentsCount = 0
+            )
+            val caseB = CaseEntity(
+                id = "k-2", caseNumber = "EXP-2", title = "Caso Dos",
+                court = "Juzgado", secretary = "Sec 2", judge = "Juez",
+                clientId = "cli-2", clientName = "Luis", counterpartyName = "Y",
+                legalField = "LABORAL", status = "ABIERTO",
+                isEncrypted = true, encryptionHash = "hash12345678901235", notes = "", documentsCount = 0
+            )
+            dao.insertCases(listOf(caseA, caseB))
+            dao.reconcileCases(emptyList())
+            assertTrue(dao.getAllCases().first().isEmpty())
+        } finally {
+            db.close()
+        }
     }
 
     @Test

@@ -1,8 +1,10 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -21,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.CloudSyncStatus
 import com.example.data.model.RoyalRole
 import com.example.ui.theme.LocalRoyalPurpleColors
 import com.example.ui.viewmodel.RoyalDrawerModule
@@ -38,9 +41,17 @@ fun RoyalTopBar(
     onOpenDrawer: () -> Unit,
     onOpenGlobalSearch: () -> Unit,
     onToggleDarkTheme: () -> Unit,
-    onOpenSecurity: () -> Unit
+    onOpenSecurity: () -> Unit,
+    cloudSyncStatus: CloudSyncStatus = CloudSyncStatus.LOCAL,
+    onRefreshCloudSync: () -> Unit = {}
 ) {
     val royalColors = LocalRoyalPurpleColors.current
+    val syncDotColor = when (cloudSyncStatus) {
+        CloudSyncStatus.LIVE -> royalColors.esmeraldaSeguro
+        CloudSyncStatus.SYNCING -> royalColors.ambarRiesgo
+        CloudSyncStatus.ERROR -> royalColors.carmesiAlerta
+        CloudSyncStatus.LOCAL -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
     TopAppBar(
         navigationIcon = {
             IconButton(
@@ -97,13 +108,27 @@ fun RoyalTopBar(
                             )
                         }
                     }
-                    Text(
-                        text = "${currentScreen.title} · ${activeWorkspaceName.ifBlank { activeRole.label }}",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable(onClick = onRefreshCloudSync)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(syncDotColor)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "${currentScreen.title} · ${activeWorkspaceName.ifBlank { activeRole.label }} · ${cloudSyncStatus.label}",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         },
